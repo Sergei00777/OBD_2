@@ -1,0 +1,170 @@
+{
+  "time": "2026-11-26T14:13:51.316028",
+  "vehicle": {
+    "make": "Kia",
+    "model": "карнивал",
+    "year": 2019,
+    "vin": "KNAME81ABKS511740",
+    "body": "",
+    "plate": "",
+    "manufacturer": "Kia (Корея)",
+    "engine": "",
+    "fuel": "бензин",
+    "voltage": "12",
+    "protocol": "auto",
+    "notes": "",
+    "id": "kia-karnival-2019"
+  },
+  "demo": false,
+  "readiness": {
+    "monitors": [
+      {
+        "name": "Катализатор NMHC",
+        "ready": false
+      },
+      {
+        "name": "NOx / SCR",
+        "ready": false
+      },
+      {
+        "name": "Давление наддува",
+        "ready": false
+      },
+      {
+        "name": "Датчик выхлопных газов",
+        "ready": false
+      },
+      {
+        "name": "Сажевый фильтр",
+        "ready": false
+      },
+      {
+        "name": "EGR / VVT",
+        "ready": false
+      }
+    ],
+    "diesel": true,
+    "mil": false,
+    "dtc_count": 0,
+    "km_since_clear": 38659,
+    "warmups_since_clear": 255,
+    "km_with_mil": 0,
+    "obd_std": "EOBD (Европа)"
+  },
+  "odometers": [],
+  "ecus": [
+    {
+      "req": "7E0",
+      "resp": "7E8",
+      "name": "Двигатель (7E0)",
+      "dtcs": [],
+      "dtc_count": 0
+    },
+    {
+      "req": "7E1",
+      "resp": "7E9",
+      "name": "КПП (7E1)",
+      "dtcs": [],
+      "dtc_count": 0
+    },
+    {
+      "req": "7E2",
+      "resp": "7EA",
+      "name": "Гибрид / доп. блок (7E2)",
+      "dtcs": [],
+      "dtc_count": 0
+    },
+    {
+      "req": "7E3",
+      "resp": "7EB",
+      "name": "Блок 7E3",
+      "dtcs": [],
+      "dtc_count": 0
+    },
+    {
+      "req": "720",
+      "resp": "728",
+      "name": "Приборная панель? (720)",
+      "dtcs": [],
+      "dtc_count": 0
+    },
+    {
+      "req": "721",
+      "resp": "729",
+      "name": "Блок 721",
+      "dtcs": [],
+      "dtc_count": 0
+    },
+    {
+      "req": "726",
+      "resp": "72E",
+      "name": "Кузовной блок? (726)",
+      "dtcs": [],
+      "dtc_count": 0
+    },
+    {
+      "req": "730",
+      "resp": "738",
+      "name": "Электроусилитель руля? (730)",
+      "dtcs": [],
+      "dtc_count": 0
+    },
+    {
+      "req": "737",
+      "resp": "73F",
+      "name": "Подушки безопасности? (737)",
+      "dtcs": [],
+      "dtc_count": 0
+    },
+    {
+      "req": "740",
+      "resp": "748",
+      "name": "Кузовной блок BCM? (740)",
+      "dtcs": [],
+      "dtc_count": 0
+    },
+    {
+      "req": "743",
+      "resp": "74B",
+      "name": "Приборная панель? (743)",
+      "dtcs": [],
+      "dtc_count": 0
+    },
+    {
+      "req": "750",
+      "resp": "758",
+      "name": "Блок 750",
+      "dtcs": [],
+      "dtc_count": 0
+    },
+    {
+      "req": "760",
+      "resp": "768",
+      "name": "ABS / DSC? (760)",
+      "dtcs": [],
+      "dtc_count": 0
+    },
+    {
+      "req": "764",
+      "resp": "76C",
+      "name": "Радар? (764)",
+      "dtcs": [],
+      "dtc_count": 0
+    },
+    {
+      "req": "670",
+      "resp": "678",
+      "name": "Блок 670",
+      "dtcs": [],
+      "dtc_count": 0
+    }
+  ],
+  "warnings": [
+    "Не готовы системы самодиагностики: Катализатор NMHC, NOx / SCR, Давление наддува, Датчик выхлопных газов, Сажевый фильтр, EGR / VVT. Так бывает после сброса ошибок/АКБ или при неисправности."
+  ],
+  "notes": [
+    "Пробег не найден: машина не отдаёт стандартный OBD-пробег, а место хранения в блоках для этой марки ещё неизвестно. Сделайте полную проверку, затем «Поиск пробега» — введите пробег с панели, программа найдёт, где он записан, и запомнит."
+  ],
+  "block_dtcs": [],
+  "odometer_groups": []
+}

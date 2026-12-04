@@ -4,6 +4,8 @@ OBD-сканер на Flask.
 """
 import json
 import os
+import shutil
+import sys
 import threading
 import webbrowser
 from datetime import datetime
@@ -14,11 +16,18 @@ import elm327
 import vin as vinlib
 from elm327 import AdapterError, Scanner
 
-BASE = os.path.dirname(os.path.abspath(__file__))
+if getattr(sys, "frozen", False):
+    # собранный .exe (PyInstaller): читаемые ресурсы (templates, комплектные данные)
+    # лежат во временной папке _MEIPASS, а записываемые файлы — рядом с самим .exe
+    RES = sys._MEIPASS
+    BASE = os.path.dirname(sys.executable)
+else:
+    RES = BASE = os.path.dirname(os.path.abspath(__file__))
+
 REPORTS = os.path.join(BASE, "reports")
 os.makedirs(REPORTS, exist_ok=True)
 
-app = Flask(__name__)
+app = Flask(__name__, template_folder=os.path.join(RES, "templates"))
 app.config["TEMPLATES_AUTO_RELOAD"] = True   # изменения страницы видны без перезапуска
 scanner = Scanner()
 last_scan = {"result": None, "time": None, "vin": None}
@@ -114,6 +123,15 @@ def index():
     return render_template("index.html")
 
 
+@app.get("/favicon.ico")
+def favicon():
+    path = os.path.join(RES, "app.ico")
+    if os.path.exists(path):
+        with open(path, "rb") as f:
+            return Response(f.read(), mimetype="image/x-icon")
+    return Response(status=404)
+
+
 @app.get("/api/vehicle")
 @api
 def vehicle():
@@ -187,6 +205,38 @@ def vin_decode(code):
     return {"vin": vinlib.decode(code)}
 
 
+@app.post("/api/freeze")
+@api
+def freeze():
+    return {"freeze": scanner.freeze_frame()}
+
+
+@app.post("/api/leaf_battery")
+@api
+def leaf_battery():
+    return {"battery": scanner.leaf_battery()}
+
+
+@app.post("/api/read_vin")
+@api
+def read_vin_ep():
+    """Авто-VIN: прочитать VIN прямо из машины (DoIP-анонс или OBD режим 09) и расшифровать."""
+    vin, src = None, ""
+    car = doip_sess.get("car")
+    if car and car.get("vin"):
+        vin, src = car["vin"], "DoIP (анонс шлюза)"
+    if not vin and scanner.connected:
+        try:
+            vin = scanner.read_vin()
+            src = "OBD-II (режим 09)"
+        except Exception:
+            pass
+    if not vin:
+        raise AdapterError("VIN не прочитан. Подключитесь к машине (OBD) или найдите её по DoIP, затем повторите. "
+                           "У японских машин для внутреннего рынка VIN часто отсутствует — там идентификация по кузову.")
+    return {"read": {"vin": vin, "source": src, "decode": vinlib.decode(vin)}}
+
+
 @app.get("/api/ports")
 @api
 def ports():
@@ -210,6 +260,9 @@ def usb():
 def connect():
     d = request.get_json(force=True)
     sel = load_vehicle()
+    scanner.make = sel.get("make") or ""
+    scanner.car_voltage = str(sel.get("voltage") or "")
+    scanner.car_fuel = sel.get("fuel") or ""
     st = scanner.connect(d.get("port"), d.get("mode", "auto"), bool(d.get("demo")), d.get("baud") or None,
                          demo_vin=sel.get("vin"), demo_fuel=sel.get("fuel"))
     vin = None
@@ -614,6 +667,16 @@ def report():
                     headers={"Content-Disposition": f"attachment; filename={name}"})
 
 
+def seed_data():
+    """Первый запуск собранного .exe: скопировать комплектный список машин рядом с .exe."""
+    src = os.path.join(RES, "vehicles.json")
+    if src != VEHICLES and not os.path.exists(VEHICLES) and os.path.exists(src):
+        try:
+            shutil.copyfile(src, VEHICLES)
+        except Exception:
+            pass
+
+
 def migrate_old_vehicle():
     """Старый vehicle.json (одна машина) → vehicles.json (список)."""
     if os.path.exists(VEHICLES):
@@ -630,6 +693,7 @@ def migrate_old_vehicle():
 
 
 def main():
+    seed_data()
     migrate_old_vehicle()
     import socket
     port = 5000

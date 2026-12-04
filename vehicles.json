@@ -1,5 +1,5 @@
 {
-  "selected": "audi-q3-2021",
+  "selected": "nissan-leaf-ze1",
   "vehicles": [
     {
       "id": "range-rover-evoque",
@@ -147,6 +147,20 @@
       "notes": "Праворульная, японский рынок: VIN нет, идентификация по номеру кузова. Экокласс 4. Масса 1620 / 2060 кг."
     },
     {
+      "id": "nissan-leaf-ze1",
+      "make": "Nissan",
+      "model": "Leaf (ZE1)",
+      "year": 2018,
+      "vin": "",
+      "body": "ZE1-014932",
+      "manufacturer": "Nissan (Япония), электромобиль",
+      "engine": "электромотор EM57; ВВБ (литий-ионная). Тип ZAA-ZE1, модель FSDARD9ZE16DA-CAAB",
+      "fuel": "электро",
+      "voltage": "12",
+      "protocol": "obd",
+      "notes": "Электромобиль. Правый руль, японский рынок — VIN нет, по номеру кузова ZE1-014932. Кнопка «Батарея (EV)» читает SOC, ёмкость (AHr), Hx, SOH, ячейки и температуры. Сверьте SOH с LeafSpy для калибровки."
+    },
+    {
       "id": "changan-2020",
       "make": "Changan",
       "model": "UNI-T (уточнить)",
@@ -210,21 +224,6 @@
       "voltage": "12",
       "protocol": "obd",
       "notes": "Заготовка. Включить Ready. Читается двигатель-генератор по OBD-II; ВВБ/моторы — закрытые протоколы. Для скрытых блоков — DoIP. Впишите VIN и год."
-    },
-    {
-      "make": "Audi",
-      "model": "Q3",
-      "year": 2021,
-      "vin": "LFV2B2F30M7743957",
-      "body": "",
-      "plate": "",
-      "manufacturer": "FAW-Volkswagen (Китай)",
-      "engine": "",
-      "fuel": "бензин",
-      "voltage": "12",
-      "protocol": "auto",
-      "notes": "",
-      "id": "audi-q3-2021"
     }
   ]
 }

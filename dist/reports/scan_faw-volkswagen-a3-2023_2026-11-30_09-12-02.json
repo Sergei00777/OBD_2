@@ -1,0 +1,28 @@
+{
+  "time": "2026-11-30T09:12:02.932538",
+  "vin": "LFV2A28Y8P6528641",
+  "vehicle": {
+    "make": "FAW-Volkswagen",
+    "model": "A3",
+    "year": 2023,
+    "vin": "LFV2A28Y8P6528641",
+    "body": "",
+    "plate": "",
+    "manufacturer": "FAW-Volkswagen (Китай)",
+    "engine": "",
+    "fuel": "бензин",
+    "voltage": "12",
+    "protocol": "auto",
+    "notes": "",
+    "id": "faw-volkswagen-a3-2023"
+  },
+  "protocol": "ISO 15765-4 CAN 11 бит 500 кбит/с",
+  "demo": false,
+  "mode": "obd",
+  "codes": [],
+  "mil": false,
+  "mil_count": 0,
+  "lamps": {
+    "Check Engine (MIL)": false
+  }
+}

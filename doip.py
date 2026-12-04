@@ -621,6 +621,8 @@ def buyer_on(cl, car, make, deep, log):
                             "панели за шлюзом — сделайте «Глубокий перебор блоков», найдём адрес.")
     if not res["warnings"]:
         res["notes"].append("Явных признаков сброса ошибок, скрутки или чужих блоков не найдено.")
+    from elm327 import rollback_analysis
+    res["rollback"] = rollback_analysis(res)
     return res
 
 

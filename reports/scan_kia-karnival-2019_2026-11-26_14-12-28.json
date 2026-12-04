@@ -1,0 +1,28 @@
+{
+  "time": "2026-11-26T14:12:28.020060",
+  "vin": "KNAME81ABKS511740",
+  "vehicle": {
+    "make": "Kia",
+    "model": "карнивал",
+    "year": 2019,
+    "vin": "KNAME81ABKS511740",
+    "body": "",
+    "plate": "",
+    "manufacturer": "Kia (Корея)",
+    "engine": "",
+    "fuel": "бензин",
+    "voltage": "12",
+    "protocol": "auto",
+    "notes": "",
+    "id": "kia-karnival-2019"
+  },
+  "protocol": "ISO 15765-4 CAN 11 бит 500 кбит/с",
+  "demo": false,
+  "mode": "obd",
+  "codes": [],
+  "mil": false,
+  "mil_count": 0,
+  "lamps": {
+    "Check Engine (MIL)": false
+  }
+}

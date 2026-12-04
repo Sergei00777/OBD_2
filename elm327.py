@@ -287,6 +287,72 @@ def find_value(data, km_target):
                     if km > 0 and abs(km - km_target) <= tol:
                         out.append({"offset": o, "width": w, "endian": endian, "scale": scale, "km": round(km, 1)})
     return out
+
+
+def rollback_analysis(res):
+    """Анти-скрутка: по собранным пробегам из блоков и признакам сброса даёт вердикт.
+    verdict: clean (🟢) | attention (🟡) | suspect (🔴) | unknown (пробег не прочитан)."""
+    def sep(n):
+        return f"{int(n):,}".replace(",", " ")
+    odos = res.get("odometers", []) or []
+    r = res.get("readiness", {}) or {}
+    reasons, score = [], 0
+    kms = [o["km"] for o in odos if isinstance(o.get("km"), (int, float))]
+    spread = (max(kms) - min(kms)) if len(kms) >= 2 else 0
+    mx = max(kms) if kms else None
+    mn = min(kms) if kms else None
+
+    if len(kms) >= 2:
+        if spread > 1000:
+            score += 3
+            reasons.append(f"Пробег в блоках расходится на {sep(spread)} км ({sep(mn)} … {sep(mx)}). "
+                           "Классический признак скрутки: в одном блоке пробег забыли занизить. "
+                           "Реальный пробег — по наибольшему значению.")
+        elif spread > 200:
+            score += 1
+            reasons.append(f"Пробег в блоках отличается на {sep(spread)} км — небольшое расхождение. "
+                           "Бывает при замене блока; сверьте с приборной панелью.")
+    ksc = r.get("km_since_clear")
+    if ksc is not None and ksc < 200:
+        score += 1
+        reasons.append(f"Ошибки стирали или скидывали АКБ недавно: {sep(ksc)} км назад. "
+                       "Само по себе бывает невинно (снимали клемму), но перед продажей так прячут следы — "
+                       "проверьте внимательнее.")
+    not_ready = [m["name"] for m in r.get("monitors", []) if not m.get("ready")]
+    if not_ready:
+        score += 1
+        reasons.append("Системы самодиагностики не готовы (" + ", ".join(not_ready[:4]) +
+                       (" …" if len(not_ready) > 4 else "") + ") — бывает после недавнего сброса/снятия клеммы.")
+    if any("другой VIN" in w for w in res.get("warnings", [])):
+        score += 2
+        reasons.append("В одном из блоков записан чужой VIN — возможна замена блока или приборной панели "
+                       "(частый способ скрутить пробег).")
+
+    if not kms:
+        verdict = "unknown"
+        reasons.append("Пробег из блоков прочитать не удалось — автоматический вывод по скрутке сделать нельзя. "
+                       "Сверьте одометр с документами, историей обслуживания и износом салона вручную.")
+    elif score >= 3:
+        verdict = "suspect"
+    elif score >= 1:
+        verdict = "attention"
+    else:
+        verdict = "clean"
+        reasons.insert(0, "Явных признаков скрутки не найдено: пробег в блоках сходится, свежего сброса ошибок нет.")
+
+    seen, odo_by_block = set(), []
+    for o in odos:
+        if isinstance(o.get("km"), (int, float)):
+            key = (o["source"], o["km"])
+            if key in seen:
+                continue
+            seen.add(key)
+            odo_by_block.append({"source": o["source"], "km": o["km"],
+                                 "outlier": (len(kms) >= 2 and mx is not None and (mx - o["km"]) > 1000)})
+    return {"verdict": verdict, "score": score, "reasons": reasons,
+            "spread_km": spread, "min_km": mn, "max_km": mx, "odo_by_block": odo_by_block}
+
+
 # Подсказки по адресам (для Mazda/Ford и Nissan — ориентировочно)
 ECU_ADDR_HINTS = {0x7E0: "Двигатель (7E0)", 0x7E1: "КПП (7E1)", 0x7E2: "Гибрид / доп. блок (7E2)",
                   0x720: "Приборная панель? (720)", 0x726: "Кузовной блок? (726)", 0x730: "Электроусилитель руля? (730)",
@@ -443,6 +509,9 @@ class Scanner:
         self.j1939_sae_format = True
         self.demo = False
         self.make = ""              # марка выбранной машины — для расшифровки кодов производителя
+        self.car_voltage = ""       # бортсеть выбранной машины ("12"/"24") — для подсказок
+        self.car_fuel = ""          # тип топлива выбранной машины — для подсказок
+        self.ev_gateway = False     # True, если связь только через прямой опрос блока (электромобиль со шлюзом)
         self.port = None
         self.logbuf = deque(maxlen=600)
 
@@ -507,26 +576,87 @@ class Scanner:
                 return self.status()
             errors.append(f"J1939: {err}")
         self.disconnect(keep_log=True)
-        raise AdapterError("Машина не ответила. " + "; ".join(errors) +
-                           ". Проверьте: зажигание включено, адаптер плотно в разъёме, адаптер рассчитан на 24 В.")
+        tips = ["адаптер плотно в разъёме OBD", "выбран верный COM-порт"]
+        if self.car_fuel in ("электро", "гибрид"):
+            tips.insert(0, "машина в режиме Ready (полностью включена: кнопка ВКЛ с нажатым тормозом — "
+                           "на зажигании CAN-шина у электромобилей часто спит)")
+        else:
+            tips.insert(0, "зажигание включено (лучше завести двигатель)")
+        if self.car_voltage == "24":
+            tips.append("адаптер рассчитан на 24 В (грузовик)")
+        raise AdapterError("Машина не ответила. " + "; ".join(errors) + ". Проверьте: " + "; ".join(tips) + ".")
 
     def _try_obd(self):
+        self.ev_gateway = False
         self.log("info", "Пробую OBD-II (автоопределение протокола)...")
         self._send("ATSP0", wait=2)
         lines = self._send("0100", wait=15)
         err = self._has_error(lines)
         dpn = "".join(self._send("ATDPN", wait=2)).replace("A", "", 1).strip()
         proto = dpn[:1] if dpn else ""
-        if proto not in PROTOCOLS or proto == "A":
-            return False, err or "протокол не определён"
-        frames = [p for h, p in parse_obd(lines, proto) if len(p) >= 2 and p[0] == 0x41 and p[1] == 0x00]
-        if not frames:
-            return False, err or "нет ответа на запрос 0100"
-        self.mode, self.protocol = "obd", proto
-        self.protocol_name = PROTOCOLS[proto]
-        self.log("info", f"Связь установлена: {self.protocol_name}")
-        self._load_supported_pids(lines)
-        return True, None
+        if proto in PROTOCOLS and proto != "A":
+            frames = [p for h, p in parse_obd(lines, proto) if len(p) >= 2 and p[0] == 0x41 and p[1] == 0x00]
+            if frames:
+                self.mode, self.protocol = "obd", proto
+                self.protocol_name = PROTOCOLS[proto]
+                self.log("info", f"Связь установлена: {self.protocol_name}")
+                self._load_supported_pids(lines)
+                return True, None
+
+        # Автоопределение не вышло — пробуем явно CAN 11/500 и 29/500 (частый случай на электро/новых авто)
+        for p in ("6", "7"):
+            self.log("info", f"Пробую явно {PROTOCOLS.get(p, p)}...")
+            self._send(f"ATSP{p}", wait=2)
+            self._send("ATSH 7DF", 1)
+            ln = self._send("0100", wait=6)
+            fr = [pp for h, pp in parse_obd(ln, p) if len(pp) >= 2 and pp[0] == 0x41 and pp[1] == 0x00]
+            if fr:
+                self.mode, self.protocol = "obd", p
+                self.protocol_name = PROTOCOLS.get(p, p)
+                self.log("info", f"Связь установлена: {self.protocol_name}")
+                self._load_supported_pids(ln)
+                return True, None
+
+        # Электромобиль со шлюзом (Nissan Leaf ZE1 и др.): на 0100 тишина — опрашиваем блоки Лифа напрямую
+        self.log("info", "0100 молчит — опрашиваю блоки Nissan Leaf напрямую (диагностика)...")
+        self._send("ATSP6", wait=2)
+        leaf_ecus = [("79B", "7BB", "2101", "батарея (LBC)"),
+                     ("797", "79A", "220002", "VCM (управление)"),
+                     ("745", "765", "2180", "BCM (кузов)"),
+                     ("784", "78C", "2101", "инвертор/мотор")]
+        alive, lbc_ok = [], False
+        for req, resp, cmd, name in leaf_ecus:
+            self._send(f"ATSH {req}", 1)
+            self._send(f"ATCRA {resp}", 1)
+            self._send(f"ATFCSH {req}", 1)
+            self._send("ATFCSD 300000", 1)
+            self._send("ATFCSM1", 1)
+            ln = self._send(cmd, 2)
+            if any(p for h, p in parse_obd(ln, "6")):      # любой ответ блока
+                alive.append(name)
+                self.log("info", f"  отвечает: {name} (0x{req})")
+                if req == "79B":
+                    lbc_ok = True
+            else:
+                self.log("rx", f"  молчит: {name} (0x{req})")
+        if alive:
+            self.mode, self.protocol = "obd", "6"
+            self.protocol_name = PROTOCOLS["6"]
+            self.ev_gateway = True
+            self.supported_pids = set()
+            self._send("ATAR", 1)
+            self._send("ATSH 7DF", 1)
+            msg = "Связь с блоками есть (электромобиль): " + ", ".join(alive) + ". "
+            msg += ("Батарея читается — жмите «Батарея (EV)»." if lbc_ok
+                    else "Но батарейный блок (LBC) не отвечает на этом порту.")
+            self.log("info", msg)
+            return True, None
+
+        self.log("err", "Ни один блок Leaf не ответил на стандартном порту (пины 6/14). "
+                        "У ZE1 батарея на шине EV-CAN (пины 12/13) — нужен кабель-переходник на эти пины.")
+        return False, ("Leaf ZE1 не отвечает на стандартном OBD-порту. У этой машины данные батареи на отдельной "
+                       "шине EV-CAN (пины 12/13 разъёма), а обычный адаптер подключён к пинам 6/14. "
+                       "Нужен адаптер/кабель для Leaf ZE1 с пинами 12/13.")
 
     def _load_supported_pids(self, first_lines):
         self.supported_pids = set()
@@ -735,6 +865,117 @@ class Scanner:
         if v is not None:
             rows.append({"name": "Напряжение на разъёме (адаптер)", "value": v, "unit": "В"})
         return rows
+
+    # ---------- стоп-кадр (Freeze Frame, режим 02) ----------
+    def freeze_frame(self):
+        """Параметры в момент, когда блок сохранил ошибку (snapshot). Только чтение."""
+        if not self.connected:
+            raise AdapterError("Сначала подключитесь к машине")
+        if self.mode != "obd":
+            raise AdapterError("Стоп-кадр доступен для легковых по OBD-II")
+        code = None
+        for h, p in parse_obd(self._send("020200", wait=3), self.protocol):
+            if len(p) >= 5 and p[0] == 0x42 and p[1] == 0x02:
+                if p[3] or p[4]:
+                    code = decode_obd_dtc(p[3], p[4])
+                break
+        if not code:
+            return {"available": False}
+        info = dtc_db.describe_obd(code, self.make)
+        ff_pids = [0x04, 0x05, 0x0C, 0x0D, 0x0F, 0x10, 0x11, 0x0E, 0x06, 0x07, 0x0B, 0x2F, 0x5C, 0x33]
+        pmap = {x[0]: x for x in OBD_PIDS}
+        rows = []
+        for pid in ff_pids:
+            spec = pmap.get(pid)
+            if not spec:
+                continue
+            for h, p in parse_obd(self._send(f"02{pid:02X}00", wait=3), self.protocol):
+                if len(p) >= 4 and p[0] == 0x42 and p[1] == pid:
+                    try:
+                        rows.append({"name": spec[1], "value": spec[3](p[3:]), "unit": spec[2]})
+                    except Exception:
+                        pass
+                    break
+        return {"available": True, "code": code, "description": info.get("description", ""),
+                "system": info.get("system", ""), "hint": info.get("hint", ""), "rows": rows}
+
+    # ---------- батарея электромобиля (Nissan Leaf) ----------
+    def leaf_battery(self):
+        """Высоковольтная батарея Nissan Leaf: SOC, ёмкость (AHr), Hx, SOH, ячейки, температуры.
+        LBC 0x79B → 0x7BB, сервис 21, группы 01/02/04 (как LeafSpy). Только чтение.
+        Формулы: OVMS (ZE0/AZE0/ZE1)."""
+        if not self.connected:
+            raise AdapterError("Сначала подключитесь к машине")
+        if self.mode != "obd":
+            raise AdapterError("Чтение батареи — по OBD-II (CAN). Выберите протокол OBD-II и подключитесь.")
+        out = {"available": False, "raw": {}, "notes": []}
+        e = {"req": "79B", "resp": "7BB"}
+        self._ecu_session(e)
+
+        def grp(g):
+            lines = self.adapter.send(f"21{g}", 2.0)
+            for h, p in parse_obd(lines, self.protocol):
+                if len(p) >= 2 and p[0] == 0x61 and p[1] == int(g, 16):
+                    return bytes(p[2:])
+            return None
+
+        try:
+            # --- группа 1: SOC, ёмкость (AHr), Hx ---
+            d1 = grp("01")
+            out["raw"]["g1"] = d1.hex().upper() if d1 else "нет ответа"
+            if d1 and len(d1) >= 50:                      # ZE1 (40/62 кВт·ч)
+                hx = ((d1[28] << 8) | d1[29]) / 102.4
+                soc = ((d1[31] << 16) | (d1[32] << 8) | d1[33]) / 10000.0
+                ah = ((d1[35] << 16) | (d1[36] << 8) | d1[37]) / 10000.0
+                newcar = 176.0 if ah > 150 else 115.0     # 62 кВт·ч ≈176 Ач, 40 кВт·ч ≈115 Ач
+                out.update({"available": True, "gen": "ZE1", "soc_pct": round(soc, 1),
+                            "ahr": round(ah, 2), "hx_pct": round(hx, 2),
+                            "soh_pct": round(ah / newcar * 100, 1), "newcar_ah": newcar})
+            elif d1 and len(d1) >= 38:                     # ZE0/AZE0 (24/30 кВт·ч)
+                hx = ((d1[26] << 8) | d1[27]) / 100.0
+                ah = ((d1[33] << 16) | (d1[34] << 8) | d1[35]) / 10000.0
+                newcar = 80.0 if ah > 72 else 66.0
+                out.update({"available": True, "gen": "ZE0/AZE0", "ahr": round(ah, 2),
+                            "hx_pct": round(hx, 2), "soh_pct": round(ah / newcar * 100, 1), "newcar_ah": newcar})
+
+            # --- группа 2: напряжения ячеек + напряжение пакета ---
+            d2 = grp("02")
+            if d2 and len(d2) >= 192:
+                cells = []
+                for i in range(96):
+                    mv = (d2[2 * i] << 8) | d2[2 * i + 1]
+                    if 0 < mv < 5000:
+                        cells.append(mv)
+                if cells:
+                    out.update({"cell_min_mv": min(cells), "cell_max_mv": max(cells),
+                                "cell_spread_mv": max(cells) - min(cells), "cell_count": len(cells)})
+                    out["available"] = True
+                if len(d2) >= 194:
+                    pv = ((d2[192] << 8) | d2[193]) / 100.0
+                    if 0 < pv < 500:
+                        out["pack_v"] = round(pv, 1)
+
+            # --- группа 4: температуры батареи ---
+            d4 = grp("04")
+            if d4 and len(d4) >= 12:
+                temps = []
+                for i in range(4):
+                    th = (d4[3 * i] << 8) | d4[3 * i + 1]
+                    if th not in (0, 0xFFFF):
+                        temps.append(round(-0.102 * (th - 710), 1))
+                if temps:
+                    out.update({"temp_min_c": min(temps), "temp_max_c": max(temps),
+                                "temps_c": temps, "available": True})
+        finally:
+            self._restore_obd()
+
+        if not out["available"]:
+            out["notes"].append("Батарея не ответила. Это должен быть Nissan Leaf (или e-NV200), зажигание/Ready включено. "
+                                 "У части машин блок LBC закрыт — тогда данные доступны только LeafSpy/Consult.")
+        else:
+            out["notes"].append("SOH рассчитан от ёмкости (AHr) — сверьте один раз с LeafSpy для точной калибровки. "
+                                 "Hx и ёмкость читаются из блока напрямую.")
+        return out
 
     # ---------- сажевый фильтр (DPF / DPD) ----------
     def _obd_pid(self, pid):
@@ -1078,6 +1319,7 @@ class Scanner:
                                            f"или не прописан после замены.")
         if not res["warnings"]:
             res["notes"].append("Явных признаков сброса ошибок, скрутки или чужих блоков не найдено.")
+        res["rollback"] = rollback_analysis(res)
         return res
 
     def raw(self, cmd):

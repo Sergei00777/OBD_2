@@ -1,0 +1,28 @@
+{
+  "time": "2026-11-26T11:06:22.894720",
+  "vin": "LS4ASE2E1TL216111",
+  "vehicle": {
+    "make": "Changan",
+    "model": "UNI-Z",
+    "year": 2026,
+    "vin": "LS4ASE2E1TL216111",
+    "body": "",
+    "plate": "",
+    "manufacturer": "Changan (Китай, Чунцин)",
+    "engine": "",
+    "fuel": "бензин",
+    "voltage": "12",
+    "protocol": "auto",
+    "notes": "",
+    "id": "changan-uni-z-2026"
+  },
+  "protocol": "ISO 15765-4 CAN 11 бит 500 кбит/с",
+  "demo": false,
+  "mode": "obd",
+  "codes": [],
+  "mil": false,
+  "mil_count": 0,
+  "lamps": {
+    "Check Engine (MIL)": false
+  }
+}

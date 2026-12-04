@@ -109,6 +109,21 @@ def _card(rows, col_widths, bg=SOFT, pad=8, extra=None):
     return t
 
 
+def _qr(data, size_mm):
+    """QR-код как flowable (reportlab, без доп. библиотек)."""
+    from reportlab.graphics.barcode import qr
+    from reportlab.graphics.shapes import Drawing
+    code = qr.QrCodeWidget(data or " ")
+    code.barLevel = "M"
+    b = code.getBounds()
+    w = (b[2] - b[0]) or 1
+    hh = (b[3] - b[1]) or 1
+    s = size_mm * mm
+    d = Drawing(s, s, transform=[s / w, 0, 0, s / hh, 0, 0])
+    d.add(code)
+    return d
+
+
 def _pill(text, fg, bg):
     t = Table([[Paragraph(esc(text), _st("pill", "SB", 8, fg, align=1))]], colWidths=[22 * mm])
     t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), bg), ("ROUNDEDCORNERS", [6, 6, 6, 6]),
@@ -230,19 +245,60 @@ def build_pdf(scan, vehicle, brand, scan_time, vin_ecu=None, protocol="", demo=F
                             ("LINEAFTER", (0, 0), (2, 0), 4, colors.white)]))
     story += [kt, Spacer(1, 6 * mm)]
 
-    # ---- итог
+    # ---- ВЕРДИКТ (крупно) + анти-скрутка + QR
     warnings = list((buyer or {}).get("warnings", []))
+    rb = (buyer or {}).get("rollback") or {}
     high = [c for c in codes if c["severity"] == "high"]
-    if high:
-        verdict, fg, bg = "Есть серьёзные неисправности — нужен ремонт до покупки/эксплуатации.", BAD, BAD_BG
-    elif codes or warnings:
-        verdict, fg, bg = "Есть замечания — посмотрите детали ниже.", WARN, WARN_BG
+    if high or rb.get("verdict") == "suspect":
+        word, fg, bg = "СТОП", BAD, BAD_BG
+    elif codes or warnings or rb.get("verdict") == "attention":
+        word, fg, bg = "РИСКИ", WARN, WARN_BG
     else:
-        verdict, fg, bg = "Неисправностей не найдено.", OK, OK_BG
-    vt = [[Paragraph(f"<b>Итог:</b> {esc(verdict)}", _st("v", "SB", 10.5, fg))]]
-    for w in warnings:
-        vt.append([Paragraph("● " + esc(w), _st("vw", "R", 9, INK))])
-    story += [_card(vt, [CW], bg=bg, pad=9), Spacer(1, 7 * mm)]
+        word, fg, bg = "ГОДЕН", OK, OK_BG
+    if high:
+        expl = "Серьёзные неисправности — нужен ремонт до покупки."
+    elif rb.get("verdict") == "suspect":
+        expl = "Подозрение на скрутку пробега — см. раздел «Пробег»."
+    elif codes or warnings:
+        expl = "Есть замечания — посмотрите детали в отчёте."
+    else:
+        expl = "Неисправностей не найдено."
+    fghex = fg.hexval().replace("0x", "#")
+    left = [[Paragraph(f'<font color="{fghex}"><b>● {word}</b></font>', _st("vb", "SB", 19, fg, leading=23))],
+            [Paragraph(esc(expl), _st("ve", "R", 10, INK, leading=14))]]
+    if rb:
+        rbmap = {"clean": ("Скрутка не выявлена", OK), "attention": ("пробег требует внимания", WARN),
+                 "suspect": ("подозрение на скрутку пробега", BAD),
+                 "unknown": ("пробег не прочитан — проверьте вручную", INK)}
+        t, rc = rbmap.get(rb.get("verdict"), ("", INK))
+        if rb.get("max_km") is not None:
+            t += f": ~{km(rb['max_km'])}" + (f", разброс {km(rb['spread_km'])}" if rb.get("spread_km") else "")
+        left.append([Paragraph("Анти-скрутка: " + esc(t), _st("vrb", "SB", 9, rc, leading=13))])
+    for w in warnings[:6]:
+        left.append([Paragraph("● " + esc(w), _st("vw", "R", 8.5, INK, leading=12))])
+    left_tbl = Table(left, colWidths=[CW - 42 * mm])
+    left_tbl.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                                  ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2)]))
+    site = (brand.get("site") or "").strip()
+    phone = (brand.get("phone") or "").strip()
+    if site:
+        payload = site if site.startswith(("http://", "https://")) else "https://" + site
+    elif phone:
+        payload = "tel:" + phone.replace(" ", "")
+    else:
+        payload = f"{brand['brand']} · отчёт {report_no} · VIN {vehicle.get('vin', '') or '-'}"
+    qcol = Table([[_qr(payload, 24)],
+                  [Paragraph(f'<font size="7" color="#7A809B">Проверку выполнил<br/><b>{esc(brand["brand"])}</b></font>',
+                             _st("qc", "R", 7, MUTED, align=1))]], colWidths=[32 * mm])
+    qcol.setStyle(TableStyle([("ALIGN", (0, 0), (-1, -1), "CENTER"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                              ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (0, 0), 0),
+                              ("TOPPADDING", (0, 1), (0, 1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
+    vcard = Table([[left_tbl, qcol]], colWidths=[CW - 42 * mm, 42 * mm])
+    vcard.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("BACKGROUND", (0, 0), (-1, -1), bg),
+                               ("ROUNDEDCORNERS", [10, 10, 10, 10]), ("LEFTPADDING", (0, 0), (-1, -1), 11),
+                               ("RIGHTPADDING", (0, 0), (-1, -1), 11), ("TOPPADDING", (0, 0), (-1, -1), 10),
+                               ("BOTTOMPADDING", (0, 0), (-1, -1), 10)]))
+    story += [vcard, Spacer(1, 7 * mm)]
 
     # ---- ошибки
     story.append(P("Коды неисправностей", "h2"))

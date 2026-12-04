@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Автоброкер · OBD-диагностика</title>
+<link rel="icon" href="/favicon.ico" type="image/x-icon">
 <style>
   :root {
     --text:#1E2340; --muted:#7A809B; --line:rgba(120,130,190,.16);
@@ -189,7 +190,9 @@
         <select id="carSelect" onchange="selectCar(this.value)"></select>
         <button onclick="openCar()" title="Добавить машину">＋</button>
         <button onclick="openCar(true)" title="Изменить">✎</button>
+        <button onclick="autoVin()" title="Прочитать VIN из машины и расшифровать">📡 Авто-VIN</button>
       </div>
+      <div id="autoVinResult" style="margin-top:12px"></div>
       <div class="kv" id="vehicle" style="margin-top:14px"></div>
     </div>
 
@@ -275,9 +278,13 @@
       <div class="actions">
         <button class="primary" id="btnScan" onclick="scan()" disabled>🔍 Сканировать ошибки</button>
         <button class="danger" id="btnClear" onclick="askClear()" disabled>🗑 Стереть ошибки</button>
+        <button id="btnFreeze" onclick="freezeFrame()" disabled>📸 Стоп-кадр</button>
+        <button id="btnBattery" onclick="leafBattery()" disabled>🔋 Батарея (EV)</button>
         <button id="btnPdf" onclick="openPdf()" disabled>📄 PDF-отчёт</button>
         <button id="btnReport" onclick="location.href='/api/report'" disabled>TXT</button>
       </div>
+      <div id="freezeResult" style="margin-top:12px"></div>
+      <div id="batteryResult" style="margin-top:12px"></div>
       <div id="scanResult" style="margin-top:14px"><div class="empty">Подключитесь и нажмите «Сканировать ошибки»</div></div>
     </div>
 
@@ -338,6 +345,20 @@
         </label>
       </div>
       <div class="live" id="live" style="margin-top:12px"></div>
+      <div id="liveChartWrap" style="margin-top:14px;display:none">
+        <div id="liveLegend" class="lamps" style="margin-bottom:8px"></div>
+        <canvas id="liveChart" height="180" style="width:100%;height:180px;background:rgba(0,0,0,.03);border-radius:12px"></canvas>
+        <div class="actions" style="margin-top:10px;align-items:center">
+          <button id="btnRec" onclick="toggleRec()">● Записать тест-драйв</button>
+          <span id="recInfo" class="muted" style="font-size:13px"></span>
+          <button id="btnCsv" onclick="downloadCsv()" disabled>⬇ Скачать CSV</button>
+        </div>
+        <div id="replayWrap" style="display:none;margin-top:12px">
+          <div class="hint" style="margin-bottom:4px">Воспроизведение записи — двигайте ползунок:</div>
+          <input type="range" id="replay" min="0" max="0" value="0" style="width:100%" oninput="replaySeek(this.value)">
+          <div class="row" style="justify-content:space-between;align-items:center"><span id="replayT" class="muted" style="font-size:13px"></span><button onclick="replayLive()">← К живым данным</button></div>
+        </div>
+      </div>
     </div>
 
     <div class="card glass" id="secLog">
@@ -497,6 +518,97 @@ function openCar(edit) {
   $("carModal").style.display = "flex";
   if (c.vin) vinDecode(false);
 }
+async function leafBattery() {
+  const el = $("batteryResult"), btn = $("btnBattery");
+  setBusy(btn, "Читаю батарею...");
+  try {
+    const b = (await call("/api/leaf_battery", {})).battery;
+    if (!b.available) {
+      el.innerHTML = `<div class="muted">🔋 ${esc((b.notes || []).join(" "))}</div>`;
+      toast("Батарея не ответила", "err"); setBusy(btn); return;
+    }
+    const soh = b.soh_pct, col = soh >= 90 ? "var(--ok)" : (soh >= 80 ? "var(--warn)" : "var(--bad)");
+    const tile = (n, v, u, c) => `<div class="tile"><div class="n">${esc(n)}</div><div><span class="v"${c ? ` style="color:${c}"` : ""}>${esc(v)}</span><span class="u">${esc(u || "")}</span></div></div>`;
+    let h = `<div style="border:2px solid ${col};border-radius:14px;padding:14px 16px;background:rgba(0,0,0,.03)">
+      <div style="font-size:17px;font-weight:700;color:${col}">🔋 Батарея ${esc(b.gen || "")} — здоровье (SOH) ≈ ${soh ?? "?"}%</div>
+      <div class="live" style="margin-top:12px">`;
+    if (b.soc_pct != null) h += tile("Заряд (SOC)", b.soc_pct, "%");
+    if (b.ahr != null) h += tile("Ёмкость (AHr)", b.ahr, "Ач");
+    if (b.hx_pct != null) h += tile("Hx (здоровье)", b.hx_pct, "%");
+    if (b.soh_pct != null) h += tile("SOH ≈", b.soh_pct, "%", col);
+    if (b.pack_v != null) h += tile("Напряжение пакета", b.pack_v, "В");
+    if (b.cell_min_mv != null) h += tile("Ячейка min/max", b.cell_min_mv + "/" + b.cell_max_mv, "мВ");
+    if (b.cell_spread_mv != null) h += tile("Разброс ячеек", b.cell_spread_mv, "мВ", b.cell_spread_mv > 60 ? "var(--warn)" : "");
+    if (b.cell_count != null) h += tile("Ячеек прочитано", b.cell_count, "");
+    if (b.temp_min_c != null) h += tile("Температура", b.temp_min_c + "…" + b.temp_max_c, "°C");
+    h += `</div>`;
+    if (b.cell_spread_mv != null && b.cell_spread_mv > 60)
+      h += `<div class="hint" style="margin-top:8px;color:var(--warn)">⚠ Большой разброс ячеек (${b.cell_spread_mv} мВ) — возможен дисбаланс/слабая ячейка.</div>`;
+    (b.notes || []).forEach(n => h += `<div class="hint" style="margin-top:6px">${esc(n)}</div>`);
+    if (b.raw && b.raw.g1) h += `<details style="margin-top:8px"><summary class="muted" style="cursor:pointer">Сырые данные (для калибровки)</summary><div class="code" style="font-size:11px;word-break:break-all;margin-top:4px">G1: ${esc(b.raw.g1)}</div></details>`;
+    h += `</div>`;
+    el.innerHTML = h;
+    toast("Батарея прочитана", "ok");
+  } catch (e) { el.innerHTML = `<span style="color:var(--bad)">${esc(e.message)}</span>`; toast(e.message, "err"); }
+  setBusy(btn);
+}
+async function freezeFrame() {
+  const el = $("freezeResult"), btn = $("btnFreeze");
+  setBusy(btn, "Читаю стоп-кадр...");
+  try {
+    const f = (await call("/api/freeze", {})).freeze;
+    if (!f.available) {
+      el.innerHTML = `<div class="muted">📸 Стоп-кадр не записан — машина не сохранила снимок параметров (нет ошибки с freeze frame). Это норма для исправной машины.</div>`;
+      toast("Стоп-кадра нет", "ok"); setBusy(btn); return;
+    }
+    let h = `<div style="border:1px solid var(--line);border-radius:12px;padding:14px">
+      <div style="font-weight:700;margin-bottom:2px">📸 Стоп-кадр — параметры в момент ошибки <span class="code" style="color:var(--bad)">${esc(f.code)}</span></div>
+      <div class="muted" style="margin-bottom:10px">${esc(f.description || "")}${f.system ? " · " + esc(f.system) : ""}</div>`;
+    if (f.rows && f.rows.length) {
+      h += `<div class="live">` + f.rows.map(r =>
+        `<div class="tile"><div class="n">${esc(r.name)}</div><div><span class="v">${esc(r.value)}</span><span class="u">${esc(r.unit || "")}</span></div></div>`).join("") + `</div>`;
+    } else {
+      h += `<div class="muted">Снимок есть, но параметры блок не отдал.</div>`;
+    }
+    if (f.hint) h += `<div class="hint" style="margin-top:8px">💡 ${esc(f.hint)}</div>`;
+    h += `<div class="hint" style="margin-top:6px">Это «фотография» двигателя в момент сбоя: видно, при каких оборотах, температуре и нагрузке появилась ошибка — помогает понять, плавающая она или постоянная.</div></div>`;
+    el.innerHTML = h;
+    toast("Стоп-кадр прочитан", "ok");
+  } catch (e) { el.innerHTML = `<span style="color:var(--bad)">${esc(e.message)}</span>`; toast(e.message, "err"); }
+  setBusy(btn);
+}
+let _autoVin = "";
+async function autoVin() {
+  const el = $("autoVinResult");
+  el.innerHTML = `<span class="muted">Читаю VIN из машины…</span>`;
+  try {
+    const r = (await call("/api/read_vin", {})).read;
+    _autoVin = r.vin;
+    const d = r.decode, cur = (currentCar.vin || "").toUpperCase(), same = cur && cur === r.vin.toUpperCase();
+    let badge = same ? `<span style="color:var(--ok)">● совпадает с карточкой</span>`
+      : (cur ? `<span style="color:var(--bad)">● отличается от карточки: ${esc(cur)}</span>` : `<span class="muted">в карточке VIN не указан</span>`);
+    let h = `<div style="border:1px solid var(--line);border-radius:12px;padding:12px">
+      <div class="muted" style="font-size:13px">VIN из машины · ${esc(r.source)}</div>
+      <div class="code" style="font-size:18px;font-weight:700;letter-spacing:1px">${esc(r.vin)}</div>
+      <div style="margin:4px 0 8px">${badge}</div>`;
+    if (d.errors && d.errors.length) h += `<div style="color:var(--warn)">${esc(d.errors.join("; "))}</div>`;
+    else h += `<table>
+        <tr><td class="muted">Производитель</td><td><b>${esc(d.manufacturer)}</b></td></tr>
+        <tr><td class="muted">Страна</td><td>${esc(d.country)}</td></tr>
+        <tr><td class="muted">Модельный год</td><td>${d.year ?? "?"}</td></tr>
+        <tr><td class="muted">Контрольная цифра</td><td style="color:${d.check_ok ? "var(--ok)" : "var(--warn)"}">${esc(d.check_note)}</td></tr>
+      </table>`;
+    if (!same) h += `<div class="row" style="margin-top:10px"><button class="primary" onclick="useVin()">${cur ? "Исправить VIN в карточке" : "Вписать VIN в карточку"}</button></div>`;
+    h += `</div>`;
+    el.innerHTML = h;
+  } catch (e) { el.innerHTML = `<span style="color:var(--bad)">${esc(e.message)}</span>`; }
+}
+function useVin() {
+  if (!_autoVin) return;
+  openCar(true);
+  $("cVin").value = _autoVin;
+  vinDecode(true);
+}
 function vinTyped() { const v = $("cVin").value.trim(); if (v.length === 17) vinDecode(true); else $("vinInfo").textContent = v ? `${v.length} из 17` : ""; }
 async function vinDecode(fill) {
   const v = $("cVin").value.trim().toUpperCase(); if (!v) return;
@@ -528,7 +640,7 @@ function setConnected(on, st) {
   $("statusBadge").textContent = on ? `Подключено${st.demo ? " (ДЕМО)" : ""} · ${st.protocol}` : "Не подключено";
   $("statusBadge").className = on ? "glass on" : "glass";
   if (on && st.voltage != null) setKpi("kpiVolt", st.voltage + " В", st.voltage < 12.2 ? "низковато (норма ≥12,4 В)" : "на разъёме OBD");
-  ["btnScan","btnClear","btnLive","liveAuto","btnDisconnect","dpfClear","dpfBtn","btnBuyer","btnBuyerFull"].forEach(id => $(id).disabled = !on);
+  ["btnScan","btnClear","btnFreeze","btnBattery","btnLive","liveAuto","btnDisconnect","dpfClear","dpfBtn","btnBuyer","btnBuyerFull"].forEach(id => $(id).disabled = !on);
   $("demoBanner").style.display = on && st.demo ? "block" : "none";
   if (!on) dpfStop();
   $("btnConnect").disabled = on;
@@ -605,6 +717,7 @@ async function liveOnce() {
     $("live").innerHTML = rows.length ? rows.map(r =>
       `<div class="tile"><div class="n">${esc(r.name)}</div><div><span class="v">${esc(r.value)}</span><span class="u">${esc(r.unit)}</span></div></div>`).join("")
       : `<div class="muted">${esc(isDoip() && j.live && j.live.note ? j.live.note : "Машина не отдала параметры")}</div>`;
+    if (rows.length) onLiveSample(rows);
   } catch (e) { toast(e.message, "err"); $("liveAuto").checked = false; toggleLive(); }
 }
 async function liveLoop() {
@@ -613,6 +726,107 @@ async function liveLoop() {
   liveTimer = setTimeout(liveLoop, 1000);
 }
 function toggleLive() { clearTimeout(liveTimer); if ($("liveAuto").checked) liveLoop(); }
+
+// ---------- графики + запись тест-драйва ----------
+const CHART_COLORS = ["#6C5CE7", "#12A150", "#E5484D", "#4FA3FF", "#B7791F", "#0EA5E9"];
+let liveHist = [], chartParams = [], recData = [], recording = false, recStart = 0, _lastNames = [];
+const numVal = v => { const n = parseFloat(String(v).replace(",", ".").replace(/[^\d.\-]/g, "")); return isFinite(n) ? n : null; };
+
+function onLiveSample(rows) {
+  const vals = {};
+  rows.forEach(r => { const n = numVal(r.value); if (n !== null) vals[r.name] = n; });
+  if (!Object.keys(vals).length) return;
+  liveHist.push(vals); if (liveHist.length > 120) liveHist.shift();
+  if (recording) {
+    recData.push({ t: (Date.now() - recStart) / 1000, vals });
+    $("recInfo").textContent = `● REC — ${recData.length} точек, ${Math.round((Date.now() - recStart) / 1000)} с`;
+  }
+  if (!chartParams.length) chartParams = Object.keys(vals).slice(0, 3);
+  $("liveChartWrap").style.display = "block";
+  renderLegend(Object.keys(vals));
+  drawChart(liveHist, -1);
+}
+function renderLegend(names) {
+  _lastNames = names;
+  $("liveLegend").innerHTML = names.map((n, idx) => {
+    const on = chartParams.includes(n), ci = chartParams.indexOf(n);
+    const col = on ? CHART_COLORS[ci % CHART_COLORS.length] : "#7A809B";
+    return `<span class="lamp" style="cursor:pointer;color:${col};${on ? "font-weight:700" : ""}" onclick="toggleParamIdx(${idx})">${on ? "●" : "○"} ${esc(n)}</span>`;
+  }).join("") + `<span class="hint" style="margin-left:6px">выберите до 4 параметров</span>`;
+}
+function toggleParamIdx(idx) {
+  const n = _lastNames[idx]; if (n === undefined) return;
+  const i = chartParams.indexOf(n);
+  if (i >= 0) chartParams.splice(i, 1); else if (chartParams.length < 4) chartParams.push(n);
+  renderLegend(_lastNames); drawChart(liveHist, -1);
+}
+function drawChart(hist, cursorIdx) {
+  const cv = $("liveChart"); if (!cv) return;
+  const dpr = window.devicePixelRatio || 1, w = cv.clientWidth || 600, h = 180;
+  cv.width = w * dpr; cv.height = h * dpr;
+  const ctx = cv.getContext("2d"); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
+  const padL = 6, padR = 6, padT = 10, padB = 10, cw = w - padL - padR, ch = h - padT - padB;
+  if (hist.length < 2 || !chartParams.length) {
+    ctx.fillStyle = "#7A809B"; ctx.font = "12px sans-serif";
+    ctx.fillText("График появится при включённом «Обновлять постоянно»", padL + 4, h / 2); return;
+  }
+  chartParams.forEach((name, pi) => {
+    const col = CHART_COLORS[pi % CHART_COLORS.length];
+    const series = hist.map(s => (name in s) ? s[name] : null), nums = series.filter(v => v !== null);
+    if (nums.length < 2) return;
+    let mn = Math.min(...nums), mx = Math.max(...nums); if (mx === mn) { mx = mn + 1; mn = mn - 1; }
+    ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.beginPath(); let started = false;
+    series.forEach((v, i) => {
+      if (v === null) { started = false; return; }
+      const x = padL + cw * (i / (hist.length - 1)), y = padT + ch * (1 - (v - mn) / (mx - mn));
+      if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  });
+  if (cursorIdx >= 0 && hist.length > 1) {
+    const x = padL + cw * (cursorIdx / (hist.length - 1));
+    ctx.strokeStyle = "#1E2340"; ctx.globalAlpha = .35; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, h - padB); ctx.stroke(); ctx.globalAlpha = 1;
+  }
+}
+function toggleRec() {
+  if (!recording) {
+    recData = []; recording = true; recStart = Date.now();
+    $("btnRec").textContent = "■ Остановить запись"; $("btnRec").classList.add("primary");
+    $("btnCsv").disabled = true; $("replayWrap").style.display = "none";
+    if (!$("liveAuto").checked) { $("liveAuto").checked = true; toggleLive(); }
+    $("recInfo").textContent = "● REC — 0 точек";
+  } else {
+    recording = false;
+    $("btnRec").textContent = "● Записать тест-драйв"; $("btnRec").classList.remove("primary");
+    const secs = recData.length ? Math.round(recData[recData.length - 1].t) : 0;
+    $("recInfo").textContent = `Записано ${recData.length} точек · ${secs} с`;
+    if (recData.length > 1) {
+      $("btnCsv").disabled = false;
+      const rp = $("replay"); rp.max = recData.length - 1; rp.value = recData.length - 1;
+      $("replayWrap").style.display = "block";
+    }
+  }
+}
+function downloadCsv() {
+  if (!recData.length) return;
+  const names = [...new Set(recData.flatMap(s => Object.keys(s.vals)))];
+  const head = ["Время,с", ...names].join(";");
+  const lines = recData.map(s => [s.t.toFixed(1), ...names.map(n => n in s.vals ? String(s.vals[n]).replace(".", ",") : "")].join(";"));
+  const csv = "﻿" + [head, ...lines].join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  const car = (currentCar.model || "car").replace(/[^\wа-яА-Я0-9\-]+/g, "_");
+  a.download = `live_${car}_${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.csv`;
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+function replaySeek(idx) {
+  idx = +idx; const s = recData[idx]; if (!s) return;
+  $("live").innerHTML = Object.entries(s.vals).map(([n, v]) => `<div class="tile"><div class="n">${esc(n)}</div><div><span class="v">${esc(v)}</span></div></div>`).join("");
+  $("replayT").textContent = `${s.t.toFixed(1)} с · точка ${idx + 1} из ${recData.length}`;
+  drawChart(recData.map(x => x.vals), idx);
+}
+function replayLive() { drawChart(liveHist, -1); }
 
 // ---------- проверка при покупке ----------
 const fmtKm = n => Number(n).toLocaleString("ru-RU");
@@ -623,6 +837,29 @@ async function buyerCheck(full) {
   try {
     const j = await call(isDoip() ? "/api/doip_buyer" : "/api/buyer", {full}), b = j.buyer, r = b.readiness;
     let h = "";
+    const rb = b.rollback;
+    if (rb) {
+      const map = {
+        clean:     ["🟢", "Скрутка не выявлена",   "var(--ok)"],
+        attention: ["🟡", "Требует внимания",       "var(--warn)"],
+        suspect:   ["🔴", "Подозрение на скрутку",  "var(--bad)"],
+        unknown:   ["⚪", "Пробег не прочитан",      "var(--muted)"]
+      };
+      const [ic, label, col] = map[rb.verdict] || map.unknown;
+      h += `<div style="border:2px solid ${col};border-radius:14px;padding:14px 16px;margin-bottom:14px;background:rgba(0,0,0,.03)">
+        <div style="font-size:18px;font-weight:700;color:${col}">${ic} Анти-скрутка: ${esc(label)}</div>`;
+      if (rb.max_km !== null && rb.max_km !== undefined) {
+        h += `<div style="margin:8px 0 4px"><span style="font-size:22px;font-weight:700">${fmtKm(rb.max_km)} км</span>
+          <span class="hint"> — наибольший пробег в блоках${rb.spread_km > 0 ? `, разброс ${fmtKm(rb.spread_km)} км` : ""}</span></div>`;
+      }
+      (rb.reasons || []).forEach(x => h += `<div style="margin-top:6px">• ${esc(x)}</div>`);
+      if (rb.odo_by_block && rb.odo_by_block.length > 1) {
+        h += `<table style="margin-top:10px"><tr><th>Источник</th><th>Пробег</th></tr>`;
+        rb.odo_by_block.forEach(o => h += `<tr><td style="font-size:13px">${esc(o.source)}</td><td class="code" style="${o.outlier ? "color:var(--bad);font-weight:700" : ""}">${fmtKm(o.km)} км${o.outlier ? " ⚠" : ""}</td></tr>`);
+        h += `</table>`;
+      }
+      h += `</div>`;
+    }
     b.warnings.forEach(w => h += `<div style="color:var(--warn);margin-bottom:6px">⚠ ${esc(w)}</div>`);
     b.notes.forEach(n => h += `<div class="muted" style="margin-bottom:6px">• ${esc(n)}</div>`);
     const groups = b.odometer_groups || [];
